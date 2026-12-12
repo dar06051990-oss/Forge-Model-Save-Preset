@@ -1,0 +1,33 @@
+name: Release v1.0.1
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/release-v1.0.1.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-v1.0.1
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 57ad7143b6e9803f4aa0a1ba250867d6676c1901
+      - name: Run regression tests
+        run: python -m unittest discover -s tests -v
+      - name: Package tested version
+        run: git archive --format=zip --prefix=Forge-Model-Save-Preset/ -o "$RUNNER_TEMP/Forge-Model-Save-Preset-v1.0.1.zip" HEAD
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v1.0.1 >/dev/null 2>&1; then
+            echo "Release already exists"
+            exit 0
+          fi
+          gh release create v1.0.1 "$RUNNER_TEMP/Forge-Model-Save-Preset-v1.0.1.zip" --target 57ad7143b6e9803f4aa0a1ba250867d6676c1901 --title "Forge Model Save Preset v1.0.1" --notes "Fix model settings restoration when switching Forge Neo presets. Detect the installed Forge preset output layout, including the new 26-output revision, preserve native Hires controls, and validate saved values against incoming preset limits. Existing .settings.json files remain compatible. No new dependencies or Forge core changes."
