@@ -1,5 +1,8 @@
-"""Forge Model Save Preset 1.0.0 — no dependencies or core file changes."""
+"""Forge Model Save Preset 1.0.1 — no dependencies or core file changes."""
+import ast
 import functools
+import inspect
+import textwrap
 import json
 import logging
 import os
@@ -223,26 +226,104 @@ def after_component(component, **kwargs):
         CAPTURED[eid] = component
 script_callbacks.on_after_component(after_component)
 
-# Map the inspected Neo on_preset_change output layout. If a future Neo
-# version changes the layout, do not modify any positional output.
-PRESET_LAYOUT = [None, ('common','modules'), ('common','dtype'), ('txt2img','steps'), ('txt2img','hr_steps'), ('img2img','steps'), ('txt2img','sampler'), ('img2img','sampler'), ('txt2img','scheduler'), ('img2img','scheduler'), ('txt2img','width'), ('img2img','width'), ('txt2img','height'), ('img2img','height'), ('txt2img','cfg'), ('txt2img','hr_cfg'), ('img2img','cfg'), ('txt2img','distilled_cfg'), ('txt2img','hr_distilled_cfg'), ('img2img','distilled_cfg'), ('txt2img','batch_size'), ('img2img','batch_size')]
+# Resolve the positional preset outputs from the installed Forge revision.
+# Unknown controls (e.g. Hires sampler/scheduler/resize) retain native values.
+PRESET_TARGETS = {
+    'ui_vae': ('common', 'modules'),
+    'ui_forge_unet_dtype': ('common', 'dtype'),
+    'ui_txt2img_steps': ('txt2img', 'steps'),
+    'ui_txt2img_hr_steps': ('txt2img', 'hr_steps'),
+    'ui_img2img_steps': ('img2img', 'steps'),
+    'ui_txt2img_sampler': ('txt2img', 'sampler'),
+    'ui_img2img_sampler': ('img2img', 'sampler'),
+    'ui_txt2img_scheduler': ('txt2img', 'scheduler'),
+    'ui_img2img_scheduler': ('img2img', 'scheduler'),
+    'ui_txt2img_width': ('txt2img', 'width'),
+    'ui_img2img_width': ('img2img', 'width'),
+    'ui_txt2img_height': ('txt2img', 'height'),
+    'ui_img2img_height': ('img2img', 'height'),
+    'ui_txt2img_cfg': ('txt2img', 'cfg'),
+    'ui_txt2img_hr_cfg': ('txt2img', 'hr_cfg'),
+    'ui_img2img_cfg': ('img2img', 'cfg'),
+    'ui_txt2img_distilled_cfg': ('txt2img', 'distilled_cfg'),
+    'ui_txt2img_hr_distilled_cfg': ('txt2img', 'hr_distilled_cfg'),
+    'ui_img2img_distilled_cfg': ('img2img', 'distilled_cfg'),
+    'ui_txt2img_batch_size': ('txt2img', 'batch_size'),
+    'ui_img2img_batch_size': ('img2img', 'batch_size'),
+}
 
-# In Neo the actual layout has 22 entries; preserve all native update metadata.
-def patch_preset(original):
+def preset_layout_from_source(source):
+    tree = ast.parse(textwrap.dedent(source))
+    assignments = [
+        n.value for n in ast.walk(tree)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == 'output_targets' for t in n.targets)
+    ]
+    if len(assignments) != 1 or not isinstance(assignments[0], (ast.List, ast.Tuple)):
+        return None
+    elements = assignments[0].elts
+    if not all(isinstance(n, ast.Name) for n in elements):
+        return None
+    names = [n.id for n in elements]
+    if names.count('ui_checkpoint') != 1 or len(set(names)) != len(names):
+        return None
+    if not {'ui_vae', 'ui_forge_unet_dtype', 'ui_txt2img_steps', 'ui_img2img_steps'}.issubset(names):
+        return None
+    # Confirm that this list is actually registered with the native preset callback.
+    if not any(
+        isinstance(n, ast.Call)
+        and (any(isinstance(arg, ast.Name) and arg.id == 'on_preset_change' for arg in n.args)
+             or any(k.arg == 'fn' and isinstance(k.value, ast.Name)
+                    and k.value.id == 'on_preset_change' for k in n.keywords))
+        and any(k.arg == 'outputs' and isinstance(k.value, ast.Name)
+                and k.value.id == 'output_targets' for k in n.keywords)
+        for n in ast.walk(tree)
+    ):
+        return None
+    return names.index('ui_checkpoint'), tuple(PRESET_TARGETS.get(name) for name in names)
+
+def discover_preset_layout(main):
+    try:
+        return preset_layout_from_source(inspect.getsource(inspect.unwrap(main)))
+    except (OSError, TypeError, SyntaxError):
+        return None
+
+def valid_preset_value(component, value, native_update):
+    # The new preset may change slider limits (e.g. video frame count) or choices.
+    # Validate against the incoming metadata, not the previously selected preset.
+    if isinstance(value, bool) or value is None:
+        return False
+    if not isinstance(value, (str, int, float)):
+        return False
+    options = native_update.get('choices', getattr(component, 'choices', None))
+    options = [c[1] if isinstance(c, (tuple,list)) and len(c)==2 else c for c in (options or [])]
+    if options and value not in options:
+        return False
+    lo = native_update.get('minimum', getattr(component, 'minimum', None))
+    hi = native_update.get('maximum', getattr(component, 'maximum', None))
+    if lo is not None and hi is not None:
+        return isinstance(value, (int,float)) and lo <= value <= hi
+    return True
+
+def patch_preset(original, layout=None):
     @functools.wraps(original)
     def wrapped(preset):
+        # Let Forge choose the target checkpoint and native preset values first.
         out = original(preset)
         try:
-            if not isinstance(out,list) or len(out)!=len(PRESET_LAYOUT) or not isinstance(out[0],dict):
+            if layout is None:
                 return out
-            name = out[0].get('value')
+            checkpoint_index, fields = layout
+            if not isinstance(out, (list, tuple)) or len(out) != len(fields) or not isinstance(out[checkpoint_index],dict):
+                return out
+            name = out[checkpoint_index].get('value')
             data = restore_data(name)
             if not data:
                 return out
             common = restored_common(data)
             result = list(out)
-            for i, pair in enumerate(PRESET_LAYOUT):
-                if pair is None:
+            for i, pair in enumerate(fields):
+                if pair is None or not isinstance(out[i],dict):
                     continue
                 mode,key = pair
                 if mode=='common':
@@ -251,16 +332,15 @@ def patch_preset(original):
                 else:
                     values = section(data,mode)
                     comp = COMPONENTS.get(pair)
-                    if not enabled(key) or key not in values or comp is None or not valid(comp,values[key]): continue
+                    if not enabled(key) or key not in values or comp is None or not valid_preset_value(comp,values[key],out[i]): continue
                     value = values[key]
-                if isinstance(out[i],dict):
-                    result[i] = {**out[i],'value':value}
-            # Native preset change applies checkpoint/modules in its success chain.
-            # Startup load has no success chain; synchronize only the selected preset's modules.
+                result[i] = {**out[i],'value':value}
+            # The native success chain receives the final checkpoint/modules/dtype.
+            # On startup the selected model may already be active.
             current = checkpoint_info(getattr(shared.opts,'sd_model_checkpoint',None))
             if common and current is not None and current is checkpoint_info(name):
                 apply_common(name,preset,common)
-            return result
+            return tuple(result) if isinstance(out, tuple) else result
         except Exception:
             LOG.exception('Preset restore failed; using native settings')
             return out
@@ -294,7 +374,7 @@ def wire_ui():
             return [gr.skip() for _ in outputs]
     # .input fires only on user selection; native preset updates are handled above.
     main_entry.ui_checkpoint.input(fn=restore, inputs=[main_entry.ui_checkpoint,main_entry.ui_forge_preset], outputs=outputs, queue=False, show_progress=False)
-    LOG.info('v1.0.0: connected %d generation controls',len(pairs))
+    LOG.info('v1.0.1: connected %d generation controls',len(pairs))
 
 # Install only during UI construction so Gradio includes events in its graph.
 # Runtime wrapper only; no core source files are modified.
@@ -313,7 +393,10 @@ def main_wrapper(*args,**kwargs):
         LOG.exception('UI setup failed; native Forge remains available')
     return result
 main_wrapper._model_memory_original = ORIGINAL_MAIN
-preset_wrapper = patch_preset(ORIGINAL_PRESET)
+PRESET_LAYOUT = discover_preset_layout(ORIGINAL_MAIN)
+if PRESET_LAYOUT is None:
+    LOG.warning('Unrecognized Forge preset outputs; checkpoint restoration remains available')
+preset_wrapper = patch_preset(ORIGINAL_PRESET, PRESET_LAYOUT)
 preset_wrapper._model_memory_original = ORIGINAL_PRESET
 main_entry.forge_main_entry = main_wrapper
 main_entry.on_preset_change = preset_wrapper

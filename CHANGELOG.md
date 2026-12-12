@@ -1,3 +1,8 @@
+## 1.0.1 (test)
+
+- Restore saved model values when changing Neo presets using the installed Forge output layout, including the new 26-output revision.
+- Preserve native Hires controls and validate values against incoming preset limits.
+
 # Changelog
 
 ## v1.0.0

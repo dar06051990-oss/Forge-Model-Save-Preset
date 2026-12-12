@@ -49,6 +49,42 @@ class Tests(unittest.TestCase):
         m.write(self.info,'txt2img',{'steps':8},{})
         m.COMPONENTS[('txt2img','steps')]=N(minimum=1,maximum=150)
         out=[{'value':'model'}]+[{'value':20,'__type__':'update'} for _ in range(21)]
-        self.assertEqual(m.patch_preset(lambda p:out)('x')[3]['value'],8)
+        self.assertEqual(m.patch_preset(lambda p:out, (0, (None, None, None, ('txt2img','steps')) + (None,)*18))('x')[3]['value'],8)
         self.assertEqual(out[3]['value'],20)
+    def test_native_layout_and_new_preset(self):
+        names = ['ui_checkpoint', 'ui_vae', 'ui_forge_unet_dtype',
+                 'ui_txt2img_steps', 'ui_txt2img_hr_steps', 'ui_img2img_steps',
+                 'ui_txt2img_sampler', 'ui_txt2img_hr_sampler', 'ui_img2img_sampler',
+                 'ui_txt2img_scheduler', 'ui_txt2img_hr_scheduler', 'ui_img2img_scheduler',
+                 'ui_txt2img_width', 'ui_txt2img_hr_resize_x', 'ui_img2img_width',
+                 'ui_txt2img_height', 'ui_txt2img_hr_resize_y', 'ui_img2img_height',
+                 'ui_txt2img_cfg', 'ui_txt2img_hr_cfg', 'ui_img2img_cfg',
+                 'ui_txt2img_distilled_cfg', 'ui_txt2img_hr_distilled_cfg', 'ui_img2img_distilled_cfg',
+                 'ui_txt2img_batch_size', 'ui_img2img_batch_size']
+        source = 'def f():\n    output_targets = [' + ','.join(names) + ']\n    ui_forge_preset.change(on_preset_change, outputs=output_targets)'
+        layout = m.preset_layout_from_source(source)
+        self.assertEqual(len(layout[1]),26)
+        self.assertIsNone(layout[1][7])
+        self.assertEqual(layout[1][18],('txt2img','cfg'))
+        self.assertIsNone(m.preset_layout_from_source(source.replace('outputs=output_targets','outputs=[]')))
+        m.write(self.info,'txt2img',{'steps':9,'cfg':3,'batch_size':41},{})
+        m.write(self.info,'img2img',{'steps':12},{})
+        for key in ('steps','cfg','batch_size'):
+            m.COMPONENTS[('txt2img',key)] = N(minimum=1,maximum=8 if key=='batch_size' else 150)
+        m.COMPONENTS[('img2img','steps')] = N(minimum=1,maximum=150)
+        out = [{'value':'model'}] + [{'value':20,'__type__':'update'} for _ in range(25)]
+        out[24].update(maximum=81,minimum=1,label='Frames')
+        with patch.object(opts,'model_memory_batch_size',True,create=True):
+            result = m.patch_preset(lambda p:out,layout)('new')
+        self.assertEqual(result[3]['value'],9)
+        self.assertEqual(result[5]['value'],12)
+        self.assertEqual(result[18]['value'],3)
+        self.assertEqual(result[24]['value'],41)
+        self.assertEqual(result[24]['label'],'Frames')
+        self.assertEqual(result[7],out[7])
+        self.assertEqual(result[13],out[13])
+        self.assertEqual(out[3]['value'],20)
+        out[0]={'value':'unknown'}
+        self.assertIs(m.patch_preset(lambda p:out,layout)('new'),out)
+
 if __name__=='__main__':unittest.main()
